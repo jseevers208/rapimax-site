@@ -158,6 +158,8 @@
   const fmt = (v, cur) => (v == null ? '—' : formatMoney(Number(v), cur || 'USD'));
   const when = (s) => (s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleString('es-CR', { dateStyle: 'short', timeStyle: 'short' }) : '');
   const fxAge = (r) => { if (!r?.fetchedAt) return null; return Math.floor((Date.now() - new Date(r.fetchedAt.replace(' ', 'T') + 'Z')) / 86400000); };
+  const whenShort = (s) => (s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleString('es-CR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).replace('.,', '') : '');
+  const fxSourceLabel = (s) => ({ bccr: 'BCCR', hacienda: 'Hacienda', manual: 'Manual' }[s] || s || '');
 
   onMount(() => { if (token) load(); else loading = false; });
 </script>
@@ -357,39 +359,65 @@
         <!-- ================= FX ================= -->
         {:else if section === 'fx'}
           <div class="intro"><h2>Tipo de cambio (USD → CRC, venta)</h2><p>Se usa en las cotizaciones en colones. Todos los días a las 6:00 a.m. se consulta el tipo de cambio de referencia de venta del BCCR (directo al BCCR si hay credenciales; si no, por el API público del Ministerio de Hacienda, que publica el mismo dato). Si ninguna fuente responde, se mantiene el último valor. También podés fijarlo a mano.</p></div>
-          <div class="two">
-            <section class="card">
-              <h3>Vigente</h3>
-              {#if overview.exchangeRate}
-                <p class="big">₡{overview.exchangeRate.rate} <small>del {overview.exchangeRate.date} · fuente {overview.exchangeRate.source}</small></p>
-                {#if fxAge(overview.exchangeRate) >= 2}<p class="warn">Lleva {fxAge(overview.exchangeRate)} días sin actualizarse.</p>{/if}
-              {:else}
-                <p class="warn">Sin tipo de cambio. Las cotizaciones en colones muestran los seguros como "Pendiente".</p>
-              {/if}
-              <p class="muted small">
-                {#if overview.fxProviders?.active === 'bccr'}
-                  Fuente automática: BCCR directo (credenciales presentes). Respaldo: Hacienda.
-                {:else if overview.bccrConfigured === false && overview.fxProviders?.haciendaEnabled}
-                  Fuente automática: API público del Ministerio de Hacienda (publica la referencia de venta del BCCR). Cuando RapiMax tenga su token del BCCR, se agregan BCCR_EMAIL y BCCR_TOKEN al Worker y pasa a consultarse directo al BCCR.
+          <div class="two two--even">
+            <div class="stack">
+              <section class="card">
+                <h3>Vigente</h3>
+                {#if overview.exchangeRate}
+                  <div class="fx-now">
+                    <strong>₡{overview.exchangeRate.rate}</strong>
+                    <div class="fx-now__meta">
+                      <span>del {overview.exchangeRate.date}</span>
+                      <span class="pill pill--src pill--{overview.exchangeRate.source}">{fxSourceLabel(overview.exchangeRate.source)}</span>
+                    </div>
+                  </div>
+                  {#if fxAge(overview.exchangeRate) >= 2}<p class="warn">Lleva {fxAge(overview.exchangeRate)} días sin actualizarse.</p>{/if}
                 {:else}
-                  Fuente automática: {overview.fxProviders?.active || 'sin definir'}.
+                  <p class="warn">Sin tipo de cambio. Las cotizaciones en colones muestran los seguros como "Pendiente".</p>
                 {/if}
-              </p>
-              <button class="btn-ghost" on:click={fetchBccr} disabled={fxBusy || !canEdit}>Consultar tipo de cambio ahora</button>
-              <h3 style="margin-top:20px">Fijar manualmente</h3>
-              <div class="fields">
-                <label><span>Tipo de cambio</span><input type="number" step="0.01" bind:value={fxRate} placeholder="512.35" /></label>
-                <label><span>Fecha</span><input type="date" bind:value={fxDate} /></label>
-                <label><span>Nota</span><input type="text" bind:value={fxNote} placeholder="Ej. BCCR venta del día" /></label>
-              </div>
-              <button class="btn" on:click={saveRate} disabled={fxBusy || !canEdit || !(Number(fxRate) > 0)}>Guardar</button>
-            </section>
+                <p class="muted small">
+                  {#if overview.fxProviders?.active === 'bccr'}
+                    Fuente automática: BCCR directo (credenciales presentes). Respaldo: Hacienda.
+                  {:else if overview.bccrConfigured === false && overview.fxProviders?.haciendaEnabled}
+                    Fuente automática: API público del Ministerio de Hacienda, que publica la referencia de venta del BCCR. Cuando RapiMax tenga su token del BCCR, se agregan BCCR_EMAIL y BCCR_TOKEN al Worker y pasa a consultarse directo al BCCR.
+                  {:else}
+                    Fuente automática: {overview.fxProviders?.active || 'sin definir'}.
+                  {/if}
+                </p>
+                <div class="actions"><button class="btn-ghost" on:click={fetchBccr} disabled={fxBusy || !canEdit}>{fxBusy ? 'Consultando…' : 'Consultar tipo de cambio ahora'}</button></div>
+              </section>
+              <section class="card">
+                <h3>Fijar manualmente</h3>
+                <p class="muted small">Queda en el histórico con tu usuario. El automático de las 6:00 a.m. lo reemplaza cuando haya un valor nuevo.</p>
+                <div class="fields">
+                  <label><span>Tipo de cambio</span><input type="number" step="0.01" bind:value={fxRate} placeholder="444.44" /></label>
+                  <label><span>Fecha</span><input type="date" bind:value={fxDate} /></label>
+                  <label><span>Nota</span><input type="text" bind:value={fxNote} placeholder="Ej. BCCR venta del día" /></label>
+                </div>
+                <div class="actions"><button class="btn" on:click={saveRate} disabled={fxBusy || !canEdit || !(Number(fxRate) > 0)}>Guardar</button></div>
+              </section>
+            </div>
             <section class="card">
-              <h3>Histórico</h3>
-              <table class="list"><thead><tr><th>Fecha</th><th>Valor</th><th>Fuente</th><th>Guardado</th></tr></thead><tbody>
-                {#each overview.rates as r}<tr><td>{r.rate_date}</td><td>₡{r.rate}</td><td>{r.source}{r.note ? ` · ${r.note}` : ''}</td><td>{when(r.fetched_at)}</td></tr>{/each}
-                {#if !overview.rates.length}<tr><td colspan="4" class="muted">Nada todavía.</td></tr>{/if}
-              </tbody></table>
+              <h3>Histórico <small>últimos {overview.rates.length}</small></h3>
+              <div class="tablewrap">
+                <table class="list fx-hist">
+                  <thead><tr><th>Fecha</th><th>Valor</th><th>Fuente</th><th>Guardado</th></tr></thead>
+                  <tbody>
+                    {#each overview.rates as r}
+                      <tr>
+                        <td class="nowrap">{r.rate_date}</td>
+                        <td class="nowrap"><strong>₡{r.rate}</strong></td>
+                        <td>
+                          <span class="pill pill--src pill--{r.source}">{fxSourceLabel(r.source)}</span>
+                          {#if r.note}<div class="fx-note">{r.note}</div>{/if}
+                        </td>
+                        <td class="nowrap muted">{whenShort(r.fetched_at)}</td>
+                      </tr>
+                    {/each}
+                    {#if !overview.rates.length}<tr><td colspan="4" class="muted">Nada todavía.</td></tr>{/if}
+                  </tbody>
+                </table>
+              </div>
             </section>
           </div>
 
@@ -502,7 +530,22 @@
   .card h3 small { color: rgba(255,246,226,.45); font-weight: 500; margin-left: 8px; font-size: .78rem; }
   .card h4 { margin: 8px 0 0; font-size: .8rem; color: rgba(255,246,226,.6); font-weight: 600; }
   .two { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  .two--even { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
   .two > div { display: grid; gap: 16px; }
+  .stack { display: grid; gap: 16px; align-content: start; }
+  .card { min-width: 0; }
+  .fx-now { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  .fx-now strong { font-size: 2rem; color: #fff; line-height: 1; }
+  .fx-now__meta { display: flex; align-items: center; gap: 8px; font-size: .8rem; color: rgba(255,246,226,.55); }
+  .pill--src { font-weight: 600; letter-spacing: .02em; }
+  .pill--hacienda, .pill--bccr { background: rgba(34,197,94,.16); color: #4ade80; }
+  .pill--manual { background: rgba(213,181,132,.18); color: #d5b584; }
+  table.fx-hist { table-layout: auto; }
+  table.fx-hist th:nth-child(1), table.fx-hist td:nth-child(1) { width: 96px; }
+  table.fx-hist th:nth-child(2), table.fx-hist td:nth-child(2) { width: 84px; }
+  table.fx-hist th:nth-child(4), table.fx-hist td:nth-child(4) { width: 110px; text-align: right; }
+  table.fx-hist td { overflow-wrap: anywhere; }
+  .fx-note { margin-top: 5px; font-size: .72rem; line-height: 1.45; color: rgba(255,246,226,.5); overflow-wrap: anywhere; }
   .side { display: grid; gap: 16px; }
   .row-between { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .seg { display: inline-flex; background: rgba(255,255,255,.05); border-radius: 10px; padding: 3px; gap: 3px; }

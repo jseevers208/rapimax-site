@@ -81,7 +81,27 @@ function capturePreview() {
   return true;
 }
 
-export async function loadFeatures({ timeoutMs = 1500 } = {}) {
+async function fetchFlags(timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('/api/features', { signal: controller.signal, credentials: 'same-origin', cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && data.flags ? data.flags : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Loads the flags before the app mounts. Tries the API twice (a cold Worker can take a few
+ * seconds on its first request). If the API still does not answer, `features.loaded` stays
+ * false and routing fails OPEN: a page is only hidden when the API explicitly says so.
+ */
+export async function loadFeatures({ timeoutMs = 5000, retries = 1 } = {}) {
   if (typeof window === 'undefined') return features;
   const hasPreview = capturePreview();
   if (!hasPreview) {
@@ -90,20 +110,22 @@ export async function loadFeatures({ timeoutMs = 1500 } = {}) {
       if (cached && Date.now() - cached.t < CACHE_TTL_MS) { applyFlags(cached.flags); return features; }
     } catch { /* ignore */ }
   }
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const res = await fetch('/api/features', { signal: controller.signal, credentials: 'same-origin' });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json();
-      applyFlags(data.flags);
-      try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), flags: data.flags })); } catch { /* ignore */ }
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const flags = await fetchFlags(timeoutMs);
+    if (flags) {
+      applyFlags(flags);
+      try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), flags })); } catch { /* ignore */ }
+      return features;
     }
-  } catch {
-    // Keep the build-time defaults.
   }
+  // API unreachable: keep the build-time defaults, flag it, and let main.js fail open.
+  features.loaded = false;
   return features;
+}
+
+/** True only when the API answered and said the page is off. Unknown = visible. */
+export function pageHidden(name) {
+  return features.loaded && features[name] === false;
 }
 
 export const DEMO_CREDENTIALS = Object.freeze({

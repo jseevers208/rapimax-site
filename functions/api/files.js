@@ -69,7 +69,7 @@ export async function onRequest(context) {
 
   // ---- ADMIN: List files for an application ----
   if (request.method === 'GET') {
-    if (!checkAdminAuth(request, env)) return errorResponse('No autorizado.', 401);
+    if (!(await checkAdminAuth(request, env))) return errorResponse('No autorizado.', 401);
 
     const action = url.searchParams.get('action') || 'list';
     const appId = url.searchParams.get('application_id');
