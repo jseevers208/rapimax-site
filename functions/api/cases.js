@@ -8,7 +8,7 @@ const CASE_STATUSES = ['lead', 'contactado', 'en-proceso', 'documentos', 'en-rev
 export async function onRequest(context) {
   const { request, env, ctx } = context;
   if (request.method === 'OPTIONS') return handleOptions();
-  if (!checkAdminAuth(request, env)) return errorResponse('No autorizado.', 401);
+  if (!(await checkAdminAuth(request, env))) return errorResponse('No autorizado.', 401);
 
   const url = new URL(request.url);
 

@@ -76,13 +76,25 @@ const LEAD_COLUMNS = [
   'insurance_asset REAL', 'insurance_balance REAL', 'insurance_unemployment REAL', 'gps_fee REAL', 'legal_fees REAL',
   'monthly_fixed REAL', 'monthly_variable REAL', 'variable_from_month INTEGER',
   'exchange_rate REAL', 'exchange_rate_date TEXT', 'config_version INTEGER', 'quote_id INTEGER',
-  'source TEXT', 'ref_code TEXT', 'consent_at TEXT', 'status TEXT'
+  'source TEXT', 'ref_code TEXT', 'consent_at TEXT', 'status TEXT',
+  // Needed by /api/admin update_status (the v2 table was created without it).
+  'updated_at TEXT'
 ];
 
 let schemaReady = false;
 
+// Bump when SCHEMA or LEAD_COLUMNS change. A cold Worker checks this single row and,
+// when it matches, skips the ~30 migration statements (they used to make the first
+// /api/features of each cold start take seconds and the public pages fall back to "hidden").
+const SCHEMA_VERSION = 2;
+
 export async function ensureCalcSchema(db) {
   if (schemaReady) return;
+  try {
+    const meta = await db.prepare(`SELECT value FROM calc_meta WHERE key = 'schema_version'`).first();
+    if (meta && Number(meta.value) === SCHEMA_VERSION) { schemaReady = true; return; }
+  } catch { /* calc_meta missing: first run on this database */ }
+  await db.prepare(`CREATE TABLE IF NOT EXISTS calc_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT DEFAULT (datetime('now')))`).run();
   for (const sql of SCHEMA) await db.prepare(sql).run();
   for (const col of LEAD_COLUMNS) {
     try { await db.prepare(`ALTER TABLE calculator_leads ADD COLUMN ${col}`).run(); } catch { /* exists */ }
@@ -101,6 +113,8 @@ export async function ensureCalcSchema(db) {
       `INSERT OR IGNORE INTO feature_flags (flag_key, enabled, visibility, description, updated_by) VALUES (?, ?, ?, ?, 'system')`
     ).bind(f.key, f.enabled ? 1 : 0, f.visibility, f.description).run();
   }
+  await db.prepare(`INSERT INTO calc_meta (key, value, updated_at) VALUES ('schema_version', ?, datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).bind(String(SCHEMA_VERSION)).run();
   schemaReady = true;
 }
 

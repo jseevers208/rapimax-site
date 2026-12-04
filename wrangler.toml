@@ -5,6 +5,12 @@ main = "functions/worker.js"
 # Keep plain-text variables configured in the dashboard across deploys (safety net for production).
 keep_vars = true
 
+# Production plain-text variables (mirrors the dashboard; secrets stay in the dashboard only:
+# ADMIN_PASSWORD, RESEND_API_KEY, ANTHROPIC_API_KEY, and BCCR_EMAIL / BCCR_TOKEN when RapiMax gets them).
+[vars]
+EMAIL_FROM = "RapiMax <notificaciones@rapimaxcr.com>"
+NOTIFICATION_EMAIL = "info@rapimaxcr.com, vsanchez@rapimaxcr.com"
+
 [assets]
 directory = "./dist"
 binding = "ASSETS"

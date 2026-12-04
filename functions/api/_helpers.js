@@ -21,14 +21,16 @@ export function errorResponse(message, status = 400) {
   return corsResponse({ error: message }, status);
 }
 
-export function checkAdminAuth(request, env) {
+// Accepts the JWT issued by /api/admin login (any role) or the legacy plain password.
+// Async: callers must `await` it. Returns true/false.
+export async function checkAdminAuth(request, env) {
   const authHeader = request.headers.get('Authorization') || '';
   const token = authHeader.replace('Bearer ', '');
-  // Support both legacy password and new JWT tokens
+  if (!token) return false;
   const adminPassword = env.ADMIN_PASSWORD || 'rapimax-admin-2026';
   if (token === adminPassword) return true;
-  // JWT verification happens in admin.js for new auth
-  return false;
+  const payload = await verifyToken(token, adminPassword);
+  return Boolean(payload);
 }
 
 // --- Password Hashing (PBKDF2-SHA256, CF Workers compatible) ---
