@@ -1,9 +1,13 @@
 import 'lenis/dist/lenis.css';
 import './app.css';
-import { features } from './lib/utils/features.js';
+import { features, loadFeatures } from './lib/utils/features.js';
 
-// Outside demo mode these routes redirect to /contactanos (current production behavior).
-const redirectToContact = () => { window.location.href = '/contactanos'; return import('./ContactApp.svelte'); };
+// Runtime feature flags come from D1 (/api/features, managed in /admin).
+// They are resolved before routing so a hidden page redirects and a visible one renders, with no flicker.
+await loadFeatures();
+
+// Hidden pages redirect to /contactanos (the historical production behavior).
+const redirectToContact = () => { window.location.replace('/contactanos'); return import('./ContactApp.svelte'); };
 
 const routes = {
   '/': () => import('./App.svelte'),

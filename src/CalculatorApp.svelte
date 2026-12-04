@@ -1,1173 +1,564 @@
 <script>
+  // RapiMax public quote calculator v3. Follows the Politica de Calculo (26 oct 2026) and the
+  // approved screens (Anexos A, B, C). Every parameter comes from /api/calc/config.
+  import { onMount } from 'svelte';
   import SiteLayout from './lib/components/SiteLayout.svelte';
-  import {
-    CALCULATOR_STEPS,
-    CURRENCY_OPTIONS,
-    DISCLAIMER_PARAGRAPHS,
-    EMAIL_REGEX,
-    MAX_TERM_MONTHS,
-    MIN_VEHICLE_YEAR,
-    REFERENCE_ANNUAL_RATE,
-    VEHICLE_TYPE_OPTIONS,
-    VEHICLE_USE_OPTIONS
-  } from './lib/calculator/constants.js';
-  import {
-    calculateQuote,
-    formatCurrency,
-    formatPercent,
-    getMinimumDownPayment,
-    parseNumber
-  } from './lib/calculator/engine.js';
+  import { features } from './lib/utils/features.js';
+  import { quote as runQuote, minDownPaymentPct, maxPriceForPayment, formatMoney, getRow, toNumber } from './lib/calculator/engine.js';
 
-  const totalSteps = CALCULATOR_STEPS.length;
-  const currentVehicleYear = new Date().getFullYear() + 1;
-  const yearOptions = Array.from(
-    { length: currentVehicleYear - MIN_VEHICLE_YEAR + 1 },
-    (_, index) => currentVehicleYear - index
-  );
+  // ---------- Remote configuration ----------
+  let cfg = null;          // active config
+  let brands = [];
+  let years = {};
+  let exchangeRate = null;
+  let whatsapp = '50671996622';
+  let configError = '';
+  let configVersion = 0;
 
-  const optionMap = {
-    vehicleType: VEHICLE_TYPE_OPTIONS,
-    vehicleUse: VEHICLE_USE_OPTIONS,
-    currency: CURRENCY_OPTIONS
+  // ---------- Inputs (step 1) ----------
+  let productLine = 'carro';
+  let brand = '';
+  let year = '';
+  let use = 'personal';
+  let clientType = 'fisica';
+  let fuelType = 'combustion';
+  let currency = 'USD';
+  let priceText = '';
+  let downPct = null;      // null until the user touches it, so it follows the minimum
+  let termMonths = null;   // null until the user touches it, so it follows the maximum
+  let model = '';
+
+  // ---------- UI state ----------
+  let step = 1;
+  let showBreakdown = false;
+  let showCompare = false;
+  let reverseMode = false;
+  let targetText = '';
+  let refCode = '';
+  let quoteId = null;
+  let sessionId = '';
+  let shared = false;
+  let copied = false;
+
+  // ---------- Step 2 ----------
+  let fullName = '';
+  let idNumber = '';
+  let phone = '';
+  let email = '';
+  let consent = false;
+  let website = ''; // honeypot
+  let sending = false;
+  let sent = null;   // server message
+  let leadErrors = {};
+
+  const sid = () => {
+    try {
+      let s = sessionStorage.getItem('rmx_sid');
+      if (!s) { s = Math.random().toString(36).slice(2) + Date.now().toString(36); sessionStorage.setItem('rmx_sid', s); }
+      return s;
+    } catch { return ''; }
   };
 
-  const summaryItems = [
-    { id: 'vehicleType', label: 'Tipo' },
-    { id: 'vehicleUse', label: 'Uso' },
-    { id: 'currency', label: 'Moneda' },
-    { id: 'vehicleValue', label: 'Valor' },
-    { id: 'year', label: 'Año' },
-    { id: 'downPayment', label: 'Prima' },
-    { id: 'termMonths', label: 'Plazo' }
-  ];
+  const num = (t) => toNumber(String(t));
+  $: price = num(priceText);
 
-  const initialAnswers = () => ({
-    vehicleType: '',
-    vehicleUse: '',
-    currency: 'USD',
-    vehicleValue: '',
-    year: '',
-    downPayment: '',
-    termMonths: '',
-    email: '',
-    fullName: '',
-    phone: ''
-  });
+  $: yearList = cfg ? (years[productLine] || []) : [];
+  $: row = cfg && year ? getRow(cfg, productLine, year) : null;
+  $: params = row ? row[currency] : null;
+  $: primaMin = cfg && year && brand ? minDownPaymentPct(cfg, { productLine, year, brand, currency }) : null;
+  $: effectivePct = primaMin == null ? null : (downPct == null ? primaMin : Math.max(downPct, primaMin));
+  $: termMax = params ? Number(params.plazoMaxMeses) : 96;
+  $: termMin = cfg ? Number(cfg.minTermMonths || 12) : 12;
+  $: effectiveTerm = termMonths == null ? termMax : Math.min(Math.max(termMonths, termMin), termMax);
+  $: input = { productLine, brand, year, use, clientType, fuelType, currency, price, downPaymentPct: effectivePct, termMonths: effectiveTerm };
+  $: ready = Boolean(cfg && brand && year && price > 0);
+  $: q = ready ? runQuote(input, cfg, { exchangeRate }) : null;
+  $: blocked = q && q.blocked ? q : (cfg && brand && fuelType && !ready ? preBlock() : null);
+  $: money = (v) => formatMoney(v, currency);
+  $: isCRC = currency === 'CRC';
+  $: symbol = isCRC ? '₡' : '$';
+  $: brandInfo = brands.find((b) => b.name === brand);
+  $: compareTerms = q && !q.blocked ? [...new Set([24, 36, 48, 60, 72, 84, 96].filter((t) => t >= termMin && t <= termMax && t !== effectiveTerm))].slice(-2).concat([effectiveTerm]).sort((a, b) => a - b) : [];
+  $: compareRows = compareTerms.map((t) => ({ t, r: runQuote({ ...input, termMonths: t }, cfg, { exchangeRate }).result }));
+  $: reversePrice = reverseMode && cfg && brand && year && num(targetText) > 0 ? maxPriceForPayment(num(targetText), { ...input, price: 1 }, cfg, { exchangeRate }) : null;
+  $: whatsappText = encodeURIComponent(q && !q.blocked
+    ? `Hola RapiMax, simulé en la web: ${brand} ${year}, precio ${money(price)}, prima ${effectivePct}%, plazo ${effectiveTerm} meses, cuota estimada ${money(q.result.totalMensualFijo)}. Referencia ${refCode || ''}. Quiero continuar.`
+    : `Hola RapiMax, quiero cotizar un ${brand || 'vehículo'} ${year || ''}.`);
 
-  let currentStepIndex = 0;
-  let attemptedAdvance = false;
-  let answers = initialAnswers();
-  let yearMenuOpen = false;
-
-  const getLabelForOption = (stepId, value) =>
-    optionMap[stepId]?.find((option) => option.value === value)?.label ?? value;
-
-  const setAnswer = (stepId, value) => {
-    answers = {
-      ...answers,
-      [stepId]: value
-    };
-  };
-
-  const closeYearMenu = () => {
-    yearMenuOpen = false;
-  };
-
-  const toggleYearMenu = (event) => {
-    event.stopPropagation();
-    yearMenuOpen = !yearMenuOpen;
-  };
-
-  const selectYear = (year) => {
-    setAnswer('year', String(year));
-    yearMenuOpen = false;
-  };
-
-  const clearYear = () => {
-    setAnswer('year', '');
-    yearMenuOpen = false;
-  };
-
-  const handleWindowKeydown = (event) => {
-    if (event.key === 'Escape' && yearMenuOpen) {
-      yearMenuOpen = false;
-    }
-  };
-
-  const handleYearMenuWheel = (event) => {
-    event.stopPropagation();
-
-    const menu = event.currentTarget;
-    const atTop = menu.scrollTop <= 0;
-    const atBottom = menu.scrollTop + menu.clientHeight >= menu.scrollHeight - 1;
-
-    if ((event.deltaY < 0 && atTop) || (event.deltaY > 0 && atBottom)) {
-      event.preventDefault();
-    }
-  };
-
-  const isResultStep = () => currentStepIndex >= totalSteps;
-
-  const getCurrency = () => answers.currency || 'USD';
-
-  const getVehicleValue = () => parseNumber(answers.vehicleValue);
-
-  const getDownPayment = () => parseNumber(answers.downPayment);
-
-  const getTermMonths = () => Number.parseInt(answers.termMonths, 10) || 0;
-
-  const getMinimumPrima = () => getMinimumDownPayment(getVehicleValue());
-
-  const getStepError = (stepId) => {
-    switch (stepId) {
-      case 'vehicleType':
-        return answers.vehicleType ? '' : 'Seleccioná un tipo de vehículo para continuar.';
-      case 'vehicleUse':
-        return answers.vehicleUse ? '' : 'Seleccioná el uso principal del vehículo.';
-      case 'currency':
-        return answers.currency ? '' : 'Elegí la moneda en la que querés ver la simulación.';
-      case 'vehicleValue': {
-        const value = getVehicleValue();
-        if (!value) return 'Ingresá un valor de vehículo mayor a cero.';
-        return '';
-      }
-      case 'year': {
-        const year = Number.parseInt(answers.year, 10);
-        if (!year) return 'Seleccioná el año del vehículo.';
-        if (year < MIN_VEHICLE_YEAR || year > currentVehicleYear) {
-          return `Elegí un año entre ${MIN_VEHICLE_YEAR} y ${currentVehicleYear}.`;
-        }
-        return '';
-      }
-      case 'downPayment': {
-        const vehicleValue = getVehicleValue();
-        const downPayment = getDownPayment();
-        const minimumPrima = getMinimumPrima();
-
-        if (!downPayment) return 'Ingresá el monto que querés dar de prima.';
-        if (downPayment >= vehicleValue) {
-          return 'La prima debe ser menor al valor total del vehículo.';
-        }
-        if (downPayment < minimumPrima) {
-          return `La prima mínima referencial es ${formatCurrency(minimumPrima, getCurrency())}.`;
-        }
-        return '';
-      }
-      case 'termMonths': {
-        const months = getTermMonths();
-        if (!months) return 'Ingresá el plazo deseado en meses.';
-        if (months < 1 || months > MAX_TERM_MONTHS) {
-          return `Elegí un plazo entre 1 y ${MAX_TERM_MONTHS} meses.`;
-        }
-        return '';
-      }
-      case 'email':
-        if (!answers.fullName.trim()) return 'Ingresá tu nombre completo.';
-        if (!answers.email.trim()) return 'Ingresá un correo electrónico para ver tu tasa.';
-        if (!EMAIL_REGEX.test(answers.email.trim())) {
-          return 'Ingresá un correo electrónico válido.';
-        }
-        return '';
-      default:
-        return '';
-    }
-  };
-
-  const isCurrentStepValid = () => {
-    const step = currentStepIndex >= totalSteps
-      ? null
-      : CALCULATOR_STEPS[Math.min(currentStepIndex, totalSteps - 1)];
-    return step ? !getStepError(step.id) : true;
-  };
-
-  const getDisplayValue = (stepId) => {
-    const value = answers[stepId];
-
-    if (!value) return '';
-
-    if (stepId === 'vehicleType' || stepId === 'vehicleUse' || stepId === 'currency') {
-      return getLabelForOption(stepId, value);
-    }
-
-    if (stepId === 'vehicleValue' || stepId === 'downPayment') {
-      return formatCurrency(parseNumber(value), getCurrency());
-    }
-
-    if (stepId === 'termMonths') {
-      return `${value} meses`;
-    }
-
-    return value;
-  };
-
-  const handleNext = () => {
-    attemptedAdvance = true;
-
-    if (!isCurrentStepValid()) return;
-
-    yearMenuOpen = false;
-
-    // If this is the email step (last before results), submit lead data
-    if (currentStepIndex === CALCULATOR_STEPS.length - 1) {
-      const quote = calculateQuote({
-        vehicleValue: answers.vehicleValue,
-        downPayment: answers.downPayment,
-        termMonths: answers.termMonths,
-      });
-      fetch('/api/calculator-lead', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: answers.email,
-          fullName: answers.fullName,
-          phone: answers.phone,
-          vehicleType: answers.vehicleType,
-          vehicleUse: answers.vehicleUse,
-          currency: answers.currency,
-          vehicleValue: parseFloat(answers.vehicleValue) || 0,
-          vehicleYear: parseInt(answers.year) || 0,
-          downPayment: parseFloat(answers.downPayment) || 0,
-          termMonths: parseInt(answers.termMonths) || 0,
-          monthlyPayment: quote.monthlyPayment,
-          annualRate: quote.annualRate,
-        }),
-      }).catch(() => {});
-    }
-
-    currentStepIndex += 1;
-    attemptedAdvance = false;
-  };
-
-  const handleBack = () => {
-    if (currentStepIndex === 0) return;
-    yearMenuOpen = false;
-    currentStepIndex -= 1;
-    attemptedAdvance = false;
-  };
-
-  const handleRestart = () => {
-    currentStepIndex = 0;
-    attemptedAdvance = false;
-    yearMenuOpen = false;
-    answers = initialAnswers();
-  };
-
-  $: showResult = currentStepIndex >= totalSteps;
-  $: activeStep = CALCULATOR_STEPS[Math.min(currentStepIndex, totalSteps - 1)];
-  $: currentStepValue = activeStep ? answers[activeStep.id] : '';
-  $: currentError = showResult ? '' : (currentStepValue, getStepError(activeStep.id));
-  $: shouldShowError = Boolean(
-    !showResult &&
-      currentError &&
-      (attemptedAdvance || (typeof currentStepValue === 'string' ? currentStepValue.trim() : currentStepValue))
-  );
-  $: quote = calculateQuote({
-    vehicleValue: answers.vehicleValue,
-    downPayment: answers.downPayment,
-    termMonths: answers.termMonths,
-    annualRate: REFERENCE_ANNUAL_RATE
-  });
-  $: visibleSummaryItems = summaryItems.filter(({ id }) => Boolean(answers[id]));
-  $: completedStepCount = Math.min(currentStepIndex, totalSteps);
-  $: progressLabel = isResultStep()
-    ? 'Resultado listo'
-    : `Paso ${currentStepIndex + 1} de ${totalSteps}`;
-  $: if (activeStep?.id !== 'year' && yearMenuOpen) {
-    yearMenuOpen = false;
+  // Blocks that apply before the price is typed (electric, ultra luxury, unknown brand).
+  function preBlock() {
+    const fuel = (cfg.fuelTypes || []).find((f) => f.value === fuelType);
+    if (fuel && fuel.allowed === false) return { blocked: true, reason: 'electric', message: cfg.texts.electricBlocked };
+    if (brand && brandInfo?.blocked) return { blocked: true, reason: 'ultraluxury', message: cfg.texts.brandBlocked };
+    if (brand === '__otra__') return { blocked: true, reason: 'brand', message: cfg.texts.brandBlocked };
+    return null;
   }
+
+  // ---------- Formatting helpers ----------
+  const pct = (v) => `${Math.round(v)}%`;
+  const fmtDate = (iso) => { if (!iso) return ''; const [y, m, d] = String(iso).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
+  const onPriceInput = (e) => { priceText = e.target.value.replace(/[^\d.]/g, ''); };
+  const onPriceBlur = () => { if (price > 0) priceText = String(Math.round(price)); };
+
+  // ---------- Share link ----------
+  function readShareParams() {
+    const p = new URLSearchParams(window.location.search);
+    if (!p.has('m')) return;
+    brand = p.get('m') || ''; year = p.get('a') || ''; currency = p.get('c') === 'CRC' ? 'CRC' : 'USD';
+    priceText = p.get('p') || ''; use = p.get('u') === 'comercial' ? 'comercial' : 'personal';
+    clientType = p.get('t') === 'juridica' ? 'juridica' : 'fisica'; fuelType = p.get('f') || 'combustion';
+    if (p.get('d')) downPct = Number(p.get('d')); if (p.get('n')) termMonths = Number(p.get('n'));
+    if (p.get('l') === 'motocicleta' && features.calcMotorcycles) productLine = 'motocicleta';
+    shared = true;
+  }
+  function shareUrl() {
+    const p = new URLSearchParams({ m: brand, a: year, c: currency, p: String(Math.round(price)), u: use, t: clientType, f: fuelType, d: String(effectivePct), n: String(effectiveTerm), l: productLine });
+    return `${window.location.origin}/calculadora/?${p}`;
+  }
+  async function copyShare() {
+    try { await navigator.clipboard.writeText(shareUrl()); copied = true; setTimeout(() => (copied = false), 2000); } catch { window.prompt('Copiá este enlace', shareUrl()); }
+  }
+
+  // ---------- Server quote (for the funnel and the lead) ----------
+  let logTimer;
+  function scheduleLog() {
+    clearTimeout(logTimer);
+    if (!q || q.blocked) return;
+    logTimer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/calc/quote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ input, sessionId, refCode: refCode || undefined }) });
+        const data = await res.json();
+        if (data.refCode) refCode = data.refCode;
+        if (data.quoteId) quoteId = data.quoteId;
+      } catch { /* offline: local result still shows */ }
+    }, 1200);
+  }
+  $: if (q && !q.blocked && q.ok) scheduleLog();
+
+  function goStep2() {
+    if (!q || !q.ok) return;
+    step = 2; leadErrors = {}; sent = null;
+    setTimeout(() => document.querySelector('.calc-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
+  }
+  function goStep1() { step = 1; }
+
+  async function submitLead() {
+    if (sending) return;
+    sending = true; leadErrors = {};
+    try {
+      const res = await fetch('/api/calc/lead', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName, idNumber, phone, email, consent, website, model, input, refCode, quoteId })
+      });
+      const data = await res.json();
+      if (data.success) { sent = data.message; step = 3; }
+      else if (data.errors) leadErrors = data.errors;
+      else leadErrors = { quote: data.error || 'No pudimos enviar tu solicitud. Intentá de nuevo.' };
+    } catch {
+      leadErrors = { quote: 'Sin conexión. Revisá tu internet e intentá de nuevo.' };
+    } finally { sending = false; }
+  }
+
+  onMount(async () => {
+    sessionId = sid();
+    try {
+      const res = await fetch('/api/calc/config');
+      const data = await res.json();
+      cfg = data.config; brands = data.brands; years = data.years; exchangeRate = data.exchangeRate; whatsapp = data.whatsapp || whatsapp; configVersion = data.version;
+      readShareParams();
+      if (!year && yearList.length) year = String(yearList[1] || yearList[0]);
+    } catch {
+      configError = 'No pudimos cargar la calculadora. Recargá la página o escribinos por WhatsApp.';
+    }
+  });
 </script>
 
-<svelte:window on:click={closeYearMenu} on:keydown={handleWindowKeydown} />
+<svelte:head>
+  <title>RapiMax | Calculadora de cuotas</title>
+</svelte:head>
 
 <SiteLayout page="calculator" footerSpacing="compact">
-  <section class="calculator-page section">
-    <div class="calculator-page__shell">
-      <header class="calculator-page__intro">
-        <div class="calculator-page__headline">
-          <h1>¡Conocé tu cuota mensual aproximada de forma rápida y sencilla!</h1>
-        </div>
-      </header>
+  <section class="calc-page">
+    <div class="calc-shell">
 
-      <div class="calculator-stage">
-        <aside class="calculator-stage__summary">
-          <div class="summary-card">
-            <p class="summary-card__label">Progreso</p>
-            <strong>{progressLabel}</strong>
-            <p class="summary-card__text">
-              {#if showResult}
-                Esta simulación usa una tasa anual referencial de {formatPercent(REFERENCE_ANNUAL_RATE)}.
-              {:else}
-                Te faltan {Math.max(totalSteps - currentStepIndex - 1, 0)} pasos para desbloquear el resultado.
-              {/if}
-            </p>
-
-            <div class="summary-progress" aria-hidden="true">
-              {#each CALCULATOR_STEPS as step, index}
-                <span
-                  class="summary-progress__dot"
-                  class:is-active={!showResult && index === currentStepIndex}
-                  class:is-complete={index < completedStepCount || showResult}
-                ></span>
-              {/each}
-            </div>
-
-            <div class="summary-list">
-              {#if visibleSummaryItems.length}
-                {#each visibleSummaryItems as item}
-                  <div class="summary-list__row">
-                    <span>{item.label}</span>
-                    <strong>{getDisplayValue(item.id)}</strong>
-                  </div>
-                {/each}
-              {:else}
-                <p class="summary-card__empty">Tus respuestas van apareciendo aquí mientras avanzás.</p>
-              {/if}
-            </div>
-          </div>
-        </aside>
-
-        <div class="calculator-card">
-          {#if !showResult}
-            <form class="calculator-form" on:submit|preventDefault={handleNext}>
-              <div class="calculator-card__top">
-                <div>
-                  <p class="calculator-card__step-label">{progressLabel}</p>
-                  <h2>{activeStep.title}</h2>
-                </div>
-                <p class="calculator-card__description">{activeStep.description}</p>
-              </div>
-
-              {#key activeStep.id}
-                <div class="calculator-card__body">
-                  {#if activeStep.kind === 'options'}
-                    <div class="option-grid">
-                      {#each optionMap[activeStep.id] as option}
-                        <label
-                          class:selected={answers[activeStep.id] === option.value}
-                          class="option-card"
-                        >
-                          <input
-                            class="option-card__input"
-                            type="radio"
-                            name={activeStep.id}
-                            value={option.value}
-                            checked={answers[activeStep.id] === option.value}
-                            on:change={() => setAnswer(activeStep.id, option.value)}
-                          />
-                          <span class="option-card__title">{option.label}</span>
-                          <span class="option-card__body">{option.description}</span>
-                        </label>
-                      {/each}
-                    </div>
-                  {:else if activeStep.kind === 'currency'}
-                    <label class="field-card" for={activeStep.id}>
-                      <span class="field-card__label">
-                        {activeStep.id === 'vehicleValue' ? 'Monto del vehículo' : 'Monto de prima'}
-                      </span>
-                      <div class="field-card__input-wrap">
-                        <span>{answers.currency}</span>
-                        <input
-                          id={activeStep.id}
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          inputmode="decimal"
-                          placeholder={activeStep.id === 'vehicleValue' ? '32000' : '6400'}
-                          value={answers[activeStep.id]}
-                          on:input={(event) => setAnswer(activeStep.id, event.currentTarget.value)}
-                        />
-                      </div>
-                      {#if activeStep.id === 'downPayment'}
-                        <span class="field-card__hint">
-                          Prima mínima referencial: {formatCurrency(getMinimumPrima(), getCurrency())}
-                        </span>
-                      {:else}
-                        <span class="field-card__hint">
-                          Resultado estimado en {answers.currency}.
-                        </span>
-                      {/if}
-                    </label>
-                  {:else if activeStep.kind === 'year'}
-                    <label class="field-card" for="year">
-                      <span class="field-card__label">Año del vehículo</span>
-                      <div
-                        class="field-card__select-wrap field-card__year-select"
-                        class:is-open={yearMenuOpen}
-                      >
-                        <button
-                          id="year"
-                          type="button"
-                          class="year-select__trigger"
-                          class:year-select__trigger--placeholder={!answers.year}
-                          aria-haspopup="menu"
-                          aria-expanded={yearMenuOpen ? 'true' : 'false'}
-                          aria-controls="year-options-listbox"
-                          on:click|stopPropagation={toggleYearMenu}
-                        >
-                          {answers.year || 'Seleccioná un año'}
-                        </button>
-                        {#if yearMenuOpen}
-                          <div class="year-select__menu-shell">
-                            <div
-                              id="year-options-listbox"
-                              class="year-select__menu"
-                              role="menu"
-                              aria-label="Año del vehículo"
-                              on:wheel={handleYearMenuWheel}
-                            >
-                              <button
-                                type="button"
-                                class="year-select__option year-select__option--placeholder"
-                                class:is-selected={!answers.year}
-                                on:click={clearYear}
-                              >
-                                Seleccioná un año
-                              </button>
-                              {#each yearOptions as year}
-                                <button
-                                  type="button"
-                                  class="year-select__option"
-                                  class:is-selected={answers.year === String(year)}
-                                  on:click={() => selectYear(year)}
-                                >
-                                  {year}
-                                </button>
-                              {/each}
-                            </div>
-                          </div>
-                        {/if}
-                      </div>
-                    </label>
-                  {:else if activeStep.kind === 'term'}
-                    <label class="field-card" for="termMonths">
-                      <span class="field-card__label">Plazo en meses</span>
-                      <div class="field-card__input-wrap">
-                        <span>Meses</span>
-                        <input
-                          id="termMonths"
-                          type="number"
-                          min="1"
-                          max={MAX_TERM_MONTHS}
-                          step="1"
-                          inputmode="numeric"
-                          placeholder="84"
-                          value={answers.termMonths}
-                          on:input={(event) => setAnswer('termMonths', event.currentTarget.value)}
-                        />
-                      </div>
-                      <span class="field-card__hint">Máximo permitido: {MAX_TERM_MONTHS} meses.</span>
-                    </label>
-                  {:else if activeStep.kind === 'email'}
-                    <label class="field-card" for="fullName">
-                      <span class="field-card__label">Nombre completo</span>
-                      <div class="field-card__input-wrap field-card__input-wrap--email">
-                        <span>Nombre</span>
-                        <input
-                          id="fullName"
-                          type="text"
-                          inputmode="text"
-                          autocomplete="name"
-                          placeholder="Tu nombre completo"
-                          value={answers.fullName}
-                          on:input={(event) => setAnswer('fullName', event.currentTarget.value)}
-                        />
-                      </div>
-                    </label>
-                    <label class="field-card" for="email">
-                      <span class="field-card__label">Correo electrónico</span>
-                      <div class="field-card__input-wrap field-card__input-wrap--email">
-                        <span>Email</span>
-                        <input
-                          id="email"
-                          type="email"
-                          inputmode="email"
-                          placeholder="tu@correo.com"
-                          value={answers.email}
-                          on:input={(event) => setAnswer('email', event.currentTarget.value)}
-                        />
-                      </div>
-                    </label>
-                    <label class="field-card" for="phone">
-                      <span class="field-card__label">Número de celular</span>
-                      <div class="field-card__input-wrap field-card__input-wrap--email">
-                        <span>Cel</span>
-                        <input
-                          id="phone"
-                          type="tel"
-                          inputmode="tel"
-                          autocomplete="tel"
-                          placeholder="8888-7777"
-                          value={answers.phone}
-                          on:input={(event) => setAnswer('phone', event.currentTarget.value)}
-                        />
-                      </div>
-                      <span class="field-card__hint">
-                        Te mostraremos el resultado en la siguiente pantalla.
-                      </span>
-                    </label>
-                  {/if}
-
-                  {#if shouldShowError}
-                    <p class="calculator-card__error" role="alert">{currentError}</p>
-                  {/if}
-                </div>
-              {/key}
-
-              <div class="calculator-card__actions">
-                <button
-                  type="button"
-                  class="btn ghost calculator-card__secondary"
-                  on:click={handleBack}
-                  disabled={currentStepIndex === 0}
-                >
-                  Atrás
-                </button>
-                <button
-                  type="button"
-                  class="btn primary calculator-card__primary"
-                  aria-disabled={!isCurrentStepValid() ? 'true' : 'false'}
-                  on:click={handleNext}
-                >
-                  {currentStepIndex === totalSteps - 1 ? 'Ver resultado' : 'Siguiente'}
-                </button>
-              </div>
-            </form>
-          {:else}
-            <div class="calculator-result">
-              <div class="calculator-card__top">
-                <div>
-                  <p class="calculator-card__step-label">Resultado final</p>
-                  <h2>Tu referencia está lista</h2>
-                </div>
-                <p class="calculator-card__description">
-                  Gracias, {answers.email.trim()}. Esta simulación es aproximada y funciona como una
-                  referencia inicial antes de revisión comercial.
-                </p>
-              </div>
-
-              <div class="result-hero">
-                <p class="result-hero__eyebrow">Tasa anual referencial</p>
-                <strong>{formatPercent(REFERENCE_ANNUAL_RATE)}</strong>
-                <span>Basada en tasa SOFR más spread según las condiciones vigentes.</span>
-              </div>
-
-              <div class="result-grid">
-                <article class="result-card">
-                  <span>Cuota mensual aproximada</span>
-                  <strong>{formatCurrency(quote.monthlyPayment, getCurrency())}</strong>
-                </article>
-                <article class="result-card">
-                  <span>Monto financiado</span>
-                  <strong>{formatCurrency(quote.financedAmount, getCurrency())}</strong>
-                </article>
-                <article class="result-card">
-                  <span>Prima ingresada</span>
-                  <strong>{formatCurrency(quote.downPayment, getCurrency())}</strong>
-                </article>
-                <article class="result-card">
-                  <span>Plazo seleccionado</span>
-                  <strong>{answers.termMonths} meses</strong>
-                </article>
-              </div>
-
-              <div class="result-actions">
-                <a href="/contactanos" class="btn primary" style="text-decoration:none; text-align:center;">Solicitar financiamiento</a>
-                <button type="button" class="btn ghost" on:click={handleBack}>Editar datos</button>
-                <button type="button" class="btn ghost" on:click={handleRestart}>Nueva simulación</button>
-              </div>
-            </div>
-          {/if}
-        </div>
+      <div class="calc-progress" aria-hidden="true">
+        <span class="calc-progress__label">{step === 1 ? '01 · Simulá tu cuota' : step === 2 ? '02 · Solicitá tu preaprobación' : 'Solicitud enviada'}</span>
+        <span class="calc-progress__step">{step < 3 ? `Paso ${step} de 2` : ''}</span>
+        <div class="calc-progress__bar"><i style={`width:${step === 1 ? 50 : 100}%`}></i></div>
       </div>
 
-      <section class="calculator-legal" aria-labelledby="calculator-legal-title">
-        <div class="calculator-legal__inner">
-          <p class="calculator-legal__eyebrow" id="calculator-legal-title">Aviso importante</p>
-          {#each DISCLAIMER_PARAGRAPHS as paragraph}
-            <p>{paragraph}</p>
-          {/each}
-        </div>
-      </section>
+      <div class="calc-card">
+        {#if configError}
+          <div class="calc-empty"><p>{configError}</p><a class="btn primary" href={`https://wa.me/${whatsapp}`} target="_blank" rel="noreferrer">Escribir por WhatsApp</a></div>
+        {:else if !cfg}
+          <div class="calc-empty"><p>Cargando la calculadora…</p></div>
+
+        <!-- ================= STEP 1 ================= -->
+        {:else if step === 1}
+          <header class="calc-hero">
+            <span class="calc-hero__brand">RapiMax</span>
+            <h1>Tu próximo carro empieza aquí.</h1>
+            <p>Descubrí cuánto podrías pagar al mes.</p>
+          </header>
+
+          {#if features.calcReverse}
+            <div class="calc-mode" role="tablist" aria-label="Modo de simulación">
+              <button type="button" role="tab" aria-selected={!reverseMode} class:active={!reverseMode} on:click={() => (reverseMode = false)}>Conozco el precio</button>
+              <button type="button" role="tab" aria-selected={reverseMode} class:active={reverseMode} on:click={() => (reverseMode = true)}>Conozco mi cuota</button>
+            </div>
+          {/if}
+
+          <div class="calc-grid">
+            {#if features.calcMotorcycles && cfg.productLines.motocicleta}
+              <label class="field">
+                <span>Tipo de vehículo</span>
+                <select bind:value={productLine}>
+                  {#each Object.entries(cfg.productLines) as [key, line]}<option value={key}>{line.label}</option>{/each}
+                </select>
+              </label>
+            {/if}
+            <label class="field">
+              <span>Marca del vehículo</span>
+              <select bind:value={brand}>
+                <option value="" disabled>Elegí la marca</option>
+                {#each brands.filter((b) => !b.blocked) as b}<option value={b.name}>{b.name}</option>{/each}
+                <optgroup label="Cotización personalizada">
+                  {#each brands.filter((b) => b.blocked) as b}<option value={b.name}>{b.name}</option>{/each}
+                  <option value="__otra__">Otra marca</option>
+                </optgroup>
+              </select>
+            </label>
+            <label class="field">
+              <span>Año</span>
+              <select bind:value={year}>
+                {#each yearList as y}<option value={String(y)}>{y}</option>{/each}
+                <option value="__otro__">Otro año</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Uso del vehículo</span>
+              <select bind:value={use}><option value="personal">Personal</option><option value="comercial">Comercial</option></select>
+            </label>
+            <label class="field">
+              <span>Tipo de cliente</span>
+              <select bind:value={clientType}><option value="fisica">Persona física</option><option value="juridica">Persona jurídica</option></select>
+            </label>
+            <label class="field">
+              <span>Combustible</span>
+              <select bind:value={fuelType}>{#each cfg.fuelTypes as f}<option value={f.value}>{f.label}</option>{/each}</select>
+            </label>
+            <label class="field">
+              <span>Moneda</span>
+              <select bind:value={currency}><option value="USD">Dólares (USD)</option><option value="CRC">Colones (CRC)</option></select>
+            </label>
+            <label class="field field--wide">
+              <span>Modelo <em>(opcional)</em></span>
+              <input type="text" maxlength="60" placeholder="Ej. Corolla, Tucson, Hilux" bind:value={model} />
+            </label>
+          </div>
+
+          {#if blocked}
+            <div class="calc-block" role="status">
+              <p>{blocked.message}</p>
+              <a class="btn primary" href={`https://wa.me/${whatsapp}?text=${whatsappText}`} target="_blank" rel="noreferrer">Hablar con un asesor</a>
+            </div>
+          {:else if year === '__otro__'}
+            <div class="calc-block" role="status">
+              <p>{cfg.texts.yearBlocked}</p>
+              <a class="btn primary" href={`https://wa.me/${whatsapp}?text=${whatsappText}`} target="_blank" rel="noreferrer">Hablar con un asesor</a>
+            </div>
+          {:else}
+            {#if reverseMode && features.calcReverse}
+              <div class="field field--amount">
+                <div class="field__row"><span>Cuota mensual que querés pagar</span><strong>{targetText ? money(num(targetText)) : ''}</strong></div>
+                <div class="amount"><i>{symbol}</i><input type="text" inputmode="decimal" placeholder={isCRC ? '250000' : '450'} bind:value={targetText} /></div>
+                {#if reversePrice}
+                  <p class="hint hint--result">Con prima del {pct(effectivePct ?? primaMin ?? 0)} y {effectiveTerm} meses, podés buscar un vehículo de hasta <strong>{money(reversePrice)}</strong>.
+                    <button type="button" class="link" on:click={() => { priceText = String(reversePrice); reverseMode = false; }}>Usar este precio</button></p>
+                {:else if num(targetText) > 0 && isCRC && !exchangeRate}
+                  <p class="hint">Necesitamos el tipo de cambio para este cálculo en colones. Probá en dólares.</p>
+                {/if}
+              </div>
+            {:else}
+              <div class="field field--amount">
+                <div class="field__row"><span>Precio del vehículo</span><strong>{price > 0 ? money(price) : ''}</strong></div>
+                <div class="amount"><i>{symbol}</i><input type="text" inputmode="decimal" placeholder={isCRC ? '12000000' : '25000'} value={priceText} on:input={onPriceInput} on:blur={onPriceBlur} /></div>
+              </div>
+            {/if}
+
+            <div class="field field--slider" class:disabled={!ready}>
+              <div class="field__row"><span>Prima inicial</span><strong>{effectivePct != null ? pct(effectivePct) : '–'}</strong></div>
+              <input type="range" min={primaMin ?? 0} max={cfg.maxDownPaymentPct || 90} step="1" value={effectivePct ?? 0} disabled={!ready} on:input={(e) => (downPct = Number(e.target.value))} aria-label="Prima inicial en porcentaje" />
+              <div class="field__scale"><span>Mínimo {primaMin != null ? pct(primaMin) : ''}{brandInfo && cfg.brandClasses[brandInfo.classKey]?.adjustPct ? ' para esta marca' : brandInfo?.classKey === 'china' ? ' para esta marca' : ''}</span><span>{ready ? money(price * effectivePct / 100) : ''}</span></div>
+            </div>
+
+            <div class="field field--slider" class:disabled={!ready}>
+              <div class="field__row"><span>Plazo del financiamiento</span><strong>{effectiveTerm} meses</strong></div>
+              <input type="range" min={termMin} max={termMax} step={cfg.termStepMonths || 1} value={effectiveTerm} disabled={!ready} on:input={(e) => (termMonths = Number(e.target.value))} aria-label="Plazo en meses" />
+              <div class="field__scale"><span>Desde {termMin} meses</span><span>Máximo {termMax} meses</span></div>
+            </div>
+
+            <!-- Result -->
+            <div class="calc-result" class:calc-result--empty={!q} aria-live="polite">
+              {#if q && q.ok}
+                <p class="calc-result__label">Tu cuota mensual estimada · meses 1 a {q.result.n1}</p>
+                <strong class="calc-result__amount">{money(q.result.totalMensualFijo)}</strong>
+                <p class="calc-result__sub">{q.exchangePending ? 'Seguros y GPS pendientes del tipo de cambio' : '✓ Incluye seguros y GPS'}</p>
+                {#if q.result.totalMensualVariable != null}
+                  <div class="calc-result__var">
+                    <span>Cuota estimada desde el mes {q.result.variableFromMonth}*</span>
+                    <strong>{money(q.result.totalMensualVariable)}</strong>
+                  </div>
+                {/if}
+                {#if isCRC && q.exchangeRate}
+                  <p class="calc-result__fx">Tipo de cambio BCCR: ₡{q.exchangeRate.rate} (actualizado el {fmtDate(q.exchangeRate.date)})</p>
+                {/if}
+              {:else if q && !q.ok}
+                <p class="calc-result__label">Revisá estos datos</p>
+                {#each q.validations as v}<p class="calc-result__sub">{v.message}</p>{/each}
+              {:else}
+                <p class="calc-result__label">Elegí marca, año y precio</p>
+                <strong class="calc-result__amount calc-result__amount--ghost">{symbol} —</strong>
+                <p class="calc-result__sub">La cuota aparece al instante, sin registrarte.</p>
+              {/if}
+            </div>
+
+            {#if q && q.ok}
+              <div class="calc-tools">
+                <button type="button" class="calc-toggle" aria-expanded={showBreakdown} on:click={() => (showBreakdown = !showBreakdown)}>
+                  {showBreakdown ? 'Ocultar desglose' : 'Ver desglose de mi cuota'} <span class="chev" class:open={showBreakdown}>⌄</span>
+                </button>
+                {#if features.calcCompare}
+                  <button type="button" class="calc-toggle" aria-expanded={showCompare} on:click={() => (showCompare = !showCompare)}>Comparar plazos <span class="chev" class:open={showCompare}>⌄</span></button>
+                {/if}
+                {#if features.calcShare}
+                  <button type="button" class="calc-toggle" on:click={copyShare}>{copied ? 'Enlace copiado' : 'Compartir simulación'}</button>
+                {/if}
+              </div>
+
+              {#if showBreakdown}
+                <div class="breakdown">
+                  <h3>Detalle del financiamiento</h3>
+                  <dl>
+                    <div><dt>Precio del vehículo</dt><dd>{money(price)}</dd></div>
+                    <div><dt>Prima inicial</dt><dd>-{money(q.inputs.downPayment)}</dd></div>
+                    <div><dt>Monto solicitado</dt><dd>{money(q.result.baseAFinanciar)}</dd></div>
+                    <div><dt>Comisión financiada ({q.result.comisionPct}%)</dt><dd>{money(q.result.montoComision)}</dd></div>
+                    {#if q.result.legalFees}<div><dt>Gastos legales</dt><dd>{money(q.result.legalFees)}</dd></div>{/if}
+                    <div class="total"><dt>Total financiado</dt><dd>{money(q.result.financiado)}</dd></div>
+                  </dl>
+                  <h3>Composición de la cuota inicial</h3>
+                  <dl>
+                    <div><dt>Financiamiento</dt><dd>{money(q.result.cuotaFija)}</dd></div>
+                    <div><dt>Seguro del vehículo</dt><dd>{q.result.insurance ? money(q.result.insurance.seguroActivo) : cfg.texts.exchangePending}</dd></div>
+                    {#if clientType === 'fisica'}
+                      <div><dt>Seguro saldo deudor</dt><dd>{q.result.insurance ? money(q.result.insurance.seguroSaldo) : cfg.texts.exchangePending}</dd></div>
+                      <div><dt>Seguro desempleo</dt><dd>{q.result.insurance ? money(q.result.insurance.seguroDesempleo) : cfg.texts.exchangePending}</dd></div>
+                    {/if}
+                    <div><dt>GPS</dt><dd>{q.result.insurance ? money(q.result.insurance.gps) : cfg.texts.exchangePending}</dd></div>
+                    <div class="total"><dt>Total mensual estimado</dt><dd>{money(q.result.totalMensualFijo)}</dd></div>
+                  </dl>
+                  {#if q.result.totalMensualVariable != null}
+                    <p class="breakdown__note">Los primeros {q.result.n1} meses tienen tasa fija. Desde el mes {q.result.variableFromMonth} aplica la tasa variable y la cuota estimada pasa a {money(q.result.totalMensualVariable)}.</p>
+                  {/if}
+                </div>
+              {/if}
+
+              {#if showCompare && features.calcCompare}
+                <div class="compare">
+                  <table>
+                    <thead><tr><th>Plazo</th><th>Cuota inicial</th><th>Desde el mes 25</th><th></th></tr></thead>
+                    <tbody>
+                      {#each compareRows as c}
+                        <tr class:current={c.t === effectiveTerm}>
+                          <td>{c.t} meses</td>
+                          <td>{money(c.r.totalMensualFijo)}</td>
+                          <td>{c.r.totalMensualVariable != null ? money(c.r.totalMensualVariable) : '—'}</td>
+                          <td>{#if c.t !== effectiveTerm}<button type="button" class="link" on:click={() => (termMonths = c.t)}>Elegir</button>{:else}Actual{/if}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+
+              <button type="button" class="calc-cta" on:click={goStep2}>Solicitar mi preaprobación →</button>
+              {#if features.calcLeadWhatsapp}
+                <a class="calc-alt" href={`https://wa.me/${whatsapp}?text=${whatsappText}`} target="_blank" rel="noreferrer">Prefiero seguir por WhatsApp</a>
+              {/if}
+            {/if}
+          {/if}
+
+          <footer class="calc-legal">
+            <p>{cfg.texts.disclaimer}</p>
+            <p>{cfg.texts.disclaimerPublic}{#if q && q.result?.totalMensualVariable != null} *{cfg.texts.variableNote}{/if}</p>
+          </footer>
+
+        <!-- ================= STEP 2 ================= -->
+        {:else if step === 2}
+          <button type="button" class="calc-back" on:click={goStep1}>← Volver a mi simulación</button>
+          <header class="calc-hero">
+            <span class="calc-hero__brand">RapiMax</span>
+            <h1>¡Estás a un paso de tu próximo carro!</h1>
+            <p>Completá tus datos para continuar con tu solicitud de preaprobación.</p>
+          </header>
+
+          <div class="summary">
+            <h3>Tu simulación</h3>
+            <dl>
+              <div><dt>Vehículo</dt><dd>{brand} {year}{model ? ` · ${model}` : ''}</dd></div>
+              <div><dt>Precio</dt><dd>{money(price)}</dd></div>
+              <div><dt>Prima</dt><dd>{money(q.inputs.downPayment)} ({pct(effectivePct)})</dd></div>
+              <div><dt>Plazo</dt><dd>{effectiveTerm} meses</dd></div>
+              <div><dt>Cuota mensual estimada</dt><dd>{money(q.result.totalMensualFijo)}</dd></div>
+            </dl>
+          </div>
+
+          <form class="lead" on:submit|preventDefault={submitLead} novalidate>
+            <label class="field" class:invalid={leadErrors.fullName}>
+              <span>Nombre completo *</span>
+              <input type="text" autocomplete="name" placeholder="Nombre y apellidos" bind:value={fullName} required />
+              {#if leadErrors.fullName}<em>{leadErrors.fullName}</em>{/if}
+            </label>
+            <label class="field" class:invalid={leadErrors.idNumber}>
+              <span>{clientType === 'juridica' ? 'Cédula jurídica *' : 'Número de cédula *'}</span>
+              <input type="text" inputmode="numeric" placeholder={clientType === 'juridica' ? '3-101-123456' : '1-2345-6789'} bind:value={idNumber} required />
+              {#if leadErrors.idNumber}<em>{leadErrors.idNumber}</em>{/if}
+            </label>
+            <label class="field" class:invalid={leadErrors.phone}>
+              <span>Celular *</span>
+              <input type="tel" inputmode="tel" autocomplete="tel" placeholder="Ej. 8888-8888" bind:value={phone} required />
+              {#if leadErrors.phone}<em>{leadErrors.phone}</em>{/if}
+            </label>
+            <label class="field" class:invalid={leadErrors.email}>
+              <span>Correo electrónico *</span>
+              <input type="email" autocomplete="email" placeholder="nombre@correo.com" bind:value={email} required />
+              {#if leadErrors.email}<em>{leadErrors.email}</em>{/if}
+            </label>
+            <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off" bind:value={website} aria-hidden="true" />
+            <label class="consent" class:invalid={leadErrors.consent}>
+              <input type="checkbox" bind:checked={consent} />
+              <span>{cfg.texts.consent} *</span>
+            </label>
+            {#if leadErrors.consent}<em class="err">{leadErrors.consent}</em>{/if}
+            {#if leadErrors.quote}<em class="err">{leadErrors.quote}</em>{/if}
+            <button type="submit" class="calc-cta" disabled={sending}>{sending ? 'Enviando…' : 'Enviar solicitud →'}</button>
+            <p class="lead__note">El envío de este formulario no significa que el crédito haya sido aprobado.</p>
+          </form>
+
+        <!-- ================= STEP 3 ================= -->
+        {:else}
+          <header class="calc-hero calc-hero--done">
+            <span class="calc-hero__brand">RapiMax</span>
+            <h1>Recibimos tu solicitud.</h1>
+            <p>{sent}</p>
+          </header>
+          <div class="summary">
+            <h3>Resumen</h3>
+            <dl>
+              <div><dt>Vehículo</dt><dd>{brand} {year}</dd></div>
+              <div><dt>Cuota mensual estimada</dt><dd>{money(q.result.totalMensualFijo)}</dd></div>
+              {#if refCode}<div><dt>Referencia</dt><dd>{refCode}</dd></div>{/if}
+            </dl>
+          </div>
+          <a class="calc-cta" href={`https://wa.me/${whatsapp}?text=${whatsappText}`} target="_blank" rel="noreferrer">Adelantar por WhatsApp →</a>
+          <a class="calc-alt" href="/">Volver al inicio</a>
+        {/if}
+      </div>
     </div>
   </section>
 </SiteLayout>
 
 <style>
-  .calculator-page {
-    padding-top: calc(var(--hero-safe-top, 88px) + clamp(24px, 5vw, 56px));
-    padding-bottom: clamp(56px, 9vw, 88px);
-    background: var(--c-crema);
-  }
-
-  .calculator-page__shell {
-    width: min(1280px, 96vw);
-    margin: 0 auto;
-    display: grid;
-    gap: clamp(26px, 4vw, 42px);
-  }
-
-  .calculator-page__intro {
-    display: grid;
-    gap: 14px;
-    width: min(860px, 100%);
-    margin: 0 auto;
-    text-align: center;
-  }
-
-  .calculator-page__headline {
-    display: grid;
-    gap: 14px;
-  }
-
-  .calculator-page__headline h1 {
-    margin: 0;
-    color: var(--c-navy);
-    font-family: 'Nordique Pro', 'Montserrat', serif;
-    font-size: clamp(2.5rem, 4vw + 1rem, 4.8rem);
-    line-height: 0.95;
-    letter-spacing: -0.04em;
-  }
-
-  .calculator-stage {
-    display: grid;
-    grid-template-columns: minmax(250px, 320px) minmax(0, 1fr);
-    gap: clamp(18px, 3vw, 28px);
-    align-items: start;
-    width: 100%;
-  }
-
-  .summary-card,
-  .calculator-card {
-    border-radius: clamp(28px, 3vw, 36px);
-    border: 1px solid rgba(18, 41, 65, 0.14);
-    box-shadow: 0 18px 30px rgba(5, 15, 34, 0.08);
-  }
-
-  .summary-card {
-    position: sticky;
-    top: calc(var(--hero-safe-top, 88px) + 16px);
-    display: grid;
-    gap: 18px;
-    padding: 24px;
-    background: var(--c-navy);
-    border-color: rgba(213, 181, 132, 0.36);
-  }
-
-  .calculator-card {
-    width: 100%;
-    padding: clamp(24px, 3vw, 34px);
-    background: var(--c-warm-gray);
-    border: 1px solid rgba(18, 41, 65, 0.12);
-  }
-
-  .summary-card__label,
-  .calculator-card__step-label,
-  .calculator-legal__eyebrow {
-    margin: 0;
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-  }
-
-  .summary-card__label {
-    color: rgba(255, 246, 226, 0.62);
-  }
-
-  .calculator-card__step-label,
-  .calculator-legal__eyebrow {
-    color: rgba(18, 41, 65, 0.55);
-  }
-
-  .summary-card strong {
-    font-size: 1.35rem;
-    color: #fff6e2;
-  }
-
-  .summary-card__text,
-  .summary-card__empty {
-    margin: 0;
-    color: rgba(255, 246, 226, 0.76);
-    line-height: 1.55;
-  }
-
-  .summary-progress {
-    display: grid;
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .summary-progress__dot {
-    height: 8px;
-    border-radius: 999px;
-    background: rgba(255, 246, 226, 0.12);
-    transition: background-color var(--transition-fast), transform var(--transition-fast);
-  }
-
-  .summary-progress__dot.is-active {
-    background: #fff6e2;
-    transform: scaleY(1.08);
-  }
-
-  .summary-progress__dot.is-complete {
-    background: var(--c-arena);
-  }
-
-  .summary-list {
-    display: grid;
-    gap: 10px;
-  }
-
-  .summary-list__row {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding-top: 10px;
-    border-top: 1px solid rgba(255, 246, 226, 0.12);
-    font-size: 0.95rem;
-  }
-
-  .summary-list__row span {
-    color: rgba(255, 246, 226, 0.68);
-  }
-
-  .summary-list__row strong {
-    font-size: 0.98rem;
-    text-align: right;
-    color: #fff6e2;
-  }
-
-  .calculator-form,
-  .calculator-result {
-    display: grid;
-    gap: clamp(24px, 3vw, 34px);
-  }
-
-  .calculator-card__top {
-    display: grid;
-    gap: 12px;
-  }
-
-  .calculator-card__top h2 {
-    margin: 0;
-    color: var(--c-navy);
-    font-family: 'Nordique Pro', 'Montserrat', serif;
-    font-size: clamp(2rem, 2vw + 1rem, 3rem);
-    line-height: 0.98;
-    letter-spacing: -0.04em;
-  }
-
-  .calculator-card__description {
-    margin: 0;
-    color: var(--c-ink-soft);
-    max-width: 56ch;
-  }
-
-  .calculator-card__body {
-    display: grid;
-    gap: 18px;
-    min-height: 270px;
-    align-content: start;
-  }
-
-  .option-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
-  }
-
-  .option-card,
-  .field-card {
-    border-radius: 24px;
-    border: 1px solid rgba(18, 41, 65, 0.12);
-    background: #ffffff;
-  }
-
-  .option-card {
-    display: grid;
-    gap: 10px;
-    padding: 22px;
-    text-align: left;
-    cursor: pointer;
-    transition:
-      border-color var(--transition-fast),
-      transform var(--transition-fast),
-      box-shadow var(--transition-fast),
-      background-color var(--transition-fast);
-  }
-
-  .option-card__input {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .option-card:hover,
-  .option-card:focus-visible {
-    background: var(--c-navy);
-    border-color: rgba(1, 13, 40, 0.52);
-    transform: translateY(-1px) scale(1.018);
-    box-shadow: 0 16px 26px rgba(1, 13, 40, 0.18);
-  }
-
-  .option-card.selected {
-    border-color: rgba(213, 181, 132, 0.95);
-    background: #ffffff;
-    box-shadow: inset 0 0 0 1px rgba(213, 181, 132, 0.45);
-  }
-
-  .option-card.selected:hover,
-  .option-card.selected:focus-visible {
-    background: var(--c-navy);
-    border-color: rgba(213, 181, 132, 0.95);
-  }
-
-  .option-card__title {
-    color: var(--c-navy);
-    font-weight: 700;
-    font-size: 1.08rem;
-  }
-
-  .option-card__body,
-  .field-card__hint {
-    color: var(--c-ink-muted);
-    line-height: 1.55;
-  }
-
-  .option-card:hover .option-card__title,
-  .option-card:hover .option-card__body,
-  .option-card:focus-visible .option-card__title,
-  .option-card:focus-visible .option-card__body {
-    color: #fff6e2;
-  }
-
-  .field-card {
-    display: grid;
-    gap: 12px;
-    padding: clamp(18px, 2vw, 24px);
-  }
-
-  .field-card__label {
-    font-weight: 700;
-    color: var(--c-navy);
-  }
-
-  .field-card__input-wrap,
-  .field-card__select-wrap {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 14px;
-    padding: 16px 18px;
-    border-radius: 18px;
-    background: #ffffff;
-    border: 1px solid rgba(18, 41, 65, 0.12);
-  }
-
-  .field-card__input-wrap span {
-    color: rgba(18, 41, 65, 0.48);
-    font-weight: 700;
-  }
-
-  .field-card__input-wrap input {
-    width: 100%;
-    border: none;
-    outline: none;
-    background: transparent;
-    font-size: clamp(1.2rem, 1vw + 1rem, 1.6rem);
-    color: var(--c-navy);
-    padding: 0;
-  }
-
-  .field-card__input-wrap input::placeholder {
-    color: rgba(18, 41, 65, 0.28);
-  }
-
-  .field-card__select-wrap {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 0;
-  }
-
-  .field-card__year-select {
-    position: relative;
-    border-radius: 18px;
-    border: 1px solid rgba(18, 41, 65, 0.16);
-    background: linear-gradient(165deg, #ffffff 0%, #f8f8f7 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 8px 18px rgba(1, 13, 40, 0.06);
-    transition:
-      border-color var(--transition-fast),
-      box-shadow var(--transition-fast),
-      transform var(--transition-fast);
-  }
-
-  .field-card__year-select::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    right: 18px;
-    width: 9px;
-    height: 9px;
-    border-right: 2px solid rgba(18, 41, 65, 0.62);
-    border-bottom: 2px solid rgba(18, 41, 65, 0.62);
-    transform: translateY(-65%) rotate(45deg);
-    transition: transform var(--transition-fast);
-    pointer-events: none;
-  }
-
-  .field-card__year-select:hover,
-  .field-card__year-select:focus-within,
-  .field-card__year-select.is-open {
-    border-color: rgba(213, 181, 132, 0.84);
-    box-shadow: 0 0 0 3px rgba(213, 181, 132, 0.24), 0 10px 20px rgba(1, 13, 40, 0.08);
-    transform: translateY(-1px);
-  }
-
-  .field-card__year-select.is-open::after {
-    transform: translateY(-35%) rotate(-135deg);
-  }
-
-  .year-select__trigger {
-    width: 100%;
-    border: none;
-    outline: none;
-    background: transparent;
-    cursor: pointer;
-    text-align: left;
-    padding: 16px 44px 16px 18px;
-    border-radius: 18px;
-    font-size: clamp(1.2rem, 1vw + 1rem, 1.6rem);
-    font-weight: 700;
-    color: var(--c-navy);
-  }
-
-  .year-select__trigger--placeholder {
-    color: rgba(18, 41, 65, 0.45);
-  }
-
-  .year-select__menu-shell {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 0;
-    right: 0;
-    z-index: 15;
-    border: 1px solid rgba(18, 41, 65, 0.2);
-    border-radius: 16px;
-    box-shadow: 0 20px 28px rgba(1, 13, 40, 0.18);
-    overflow: hidden;
-    padding: 0 1px 0 0;
-    background: #ffffff;
-  }
-
-  .year-select__menu {
-    display: grid;
-    gap: 0;
-    max-height: min(300px, 46vh);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    background: #ffffff;
-    scrollbar-width: thin;
-    scrollbar-color: var(--c-navy) transparent;
-  }
-
-  .year-select__menu::-webkit-scrollbar {
-    width: 11px;
-  }
-
-  .year-select__menu::-webkit-scrollbar-button:single-button {
-    display: block;
-    height: 14px;
-    background: transparent;
-  }
-
-  .year-select__menu::-webkit-scrollbar-button:single-button:vertical:decrement,
-  .year-select__menu::-webkit-scrollbar-button:single-button:vertical:increment {
-    height: 14px;
-  }
-
-  .year-select__menu::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  .year-select__menu::-webkit-scrollbar-thumb {
-    background: var(--c-navy);
-    border: 2px solid rgba(18, 41, 65, 0.14);
-    border-radius: 8px;
-  }
-
-  .year-select__option {
-    width: 100%;
-    border: none;
-    border-bottom: 1px solid rgba(18, 41, 65, 0.08);
-    background: #ffffff;
-    color: var(--c-navy);
-    text-align: left;
-    font-size: 1.05rem;
-    font-weight: 600;
-    padding: 12px 16px;
-    cursor: pointer;
-    transition: background-color var(--transition-fast), color var(--transition-fast);
-  }
-
-  .year-select__option:hover,
-  .year-select__option:focus-visible {
-    background: rgba(18, 41, 65, 0.08);
-    color: var(--c-navy-deep);
-  }
-
-  .year-select__option.is-selected {
-    background: var(--c-navy);
-    color: #fff6e2;
-  }
-
-  .year-select__option--placeholder {
-    font-weight: 700;
-    color: rgba(18, 41, 65, 0.62);
-  }
-
-  .year-select__option:last-child {
-    border-bottom: none;
-  }
-
-  .calculator-card__error {
-    margin: 0;
-    color: #b03a2e;
-    font-weight: 600;
-  }
-
-  .calculator-card__actions,
-  .result-actions {
-    display: flex;
-    justify-content: space-between;
-    gap: 14px;
-  }
-
-  .calculator-card__primary,
-  .calculator-card__secondary,
-  .result-actions :global(.btn) {
-    min-width: 168px;
-  }
-
-  .result-hero {
-    display: grid;
-    gap: 8px;
-    padding: clamp(18px, 2vw, 24px);
-    border-radius: 24px;
-    background: var(--c-navy);
-    color: #fff6e2;
-  }
-
-  .result-hero__eyebrow {
-    margin: 0;
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: rgba(255, 246, 226, 0.62);
-  }
-
-  .result-hero strong {
-    font-family: 'Nordique Pro', 'Montserrat', serif;
-    font-size: clamp(2.2rem, 2.6vw + 1rem, 4rem);
-    line-height: 0.95;
-    letter-spacing: -0.04em;
-  }
-
-  .result-hero span {
-    color: rgba(255, 246, 226, 0.72);
-    max-width: 40ch;
-  }
-
-  .result-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
-  }
-
-  .result-card {
-    display: grid;
-    gap: 10px;
-    padding: 20px;
-    border-radius: 24px;
-    border: 1px solid rgba(18, 41, 65, 0.12);
-    background: #ffffff;
-  }
-
-  .result-card span {
-    color: rgba(18, 41, 65, 0.6);
-    font-size: 0.94rem;
-  }
-
-  .result-card strong {
-    color: var(--c-navy);
-    font-size: clamp(1.25rem, 0.8vw + 1rem, 1.7rem);
-    line-height: 1.1;
-  }
-
-  .calculator-legal {
-    width: min(1280px, 96vw);
-    margin: 0 auto;
-  }
-
-  .calculator-legal__inner {
-    display: grid;
-    gap: 18px;
-    padding: 0 clamp(4px, 1vw, 10px);
-  }
-
-  .calculator-legal p {
-    margin: 0;
-    color: rgba(213, 181, 132, 0.98);
-    font-size: 0.98rem;
-    line-height: 1.72;
-  }
-
-  @media (max-width: 980px) {
-    .calculator-stage {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .summary-card {
-      position: static;
-    }
-  }
-
-  @media (max-width: 720px) {
-    .calculator-page__headline h1 {
-      font-size: clamp(2.3rem, 12vw, 3.6rem);
-    }
-
-    .option-grid,
-    .result-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .calculator-card__actions,
-    .result-actions {
-      flex-direction: column-reverse;
-    }
-
-    .calculator-card__primary,
-    .calculator-card__secondary,
-    .result-actions :global(.btn) {
-      width: 100%;
-    }
-
-    .calculator-card__body {
-      min-height: auto;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .summary-progress__dot,
-    .option-card {
-      transition: none;
-    }
-  }
+  .calc-page { padding: calc(var(--hero-safe-top, 88px) + clamp(28px, 5vw, 56px)) 16px clamp(56px, 8vw, 88px); background: var(--c-warm-gray); min-height: 70vh; }
+  .calc-shell { width: min(560px, 100%); margin: 0 auto; }
+  .calc-progress { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 12px; color: var(--c-ink-muted); margin-bottom: 14px; }
+  .calc-progress__bar { grid-column: 1 / -1; height: 3px; background: rgba(18, 41, 65, .12); border-radius: 3px; overflow: hidden; }
+  .calc-progress__bar i { display: block; height: 100%; background: var(--c-sand); transition: width .4s ease; }
+
+  .calc-card { background: #fff; border-radius: 18px; padding: clamp(16px, 3vw, 24px); box-shadow: 0 18px 50px rgba(1, 13, 40, .10); display: grid; gap: 18px; }
+  .calc-empty { text-align: center; padding: 48px 12px; display: grid; gap: 16px; justify-items: center; color: var(--c-ink-soft); }
+
+  .calc-hero { background: var(--c-navy); color: #fff; border-radius: 14px; padding: 22px 22px 20px; }
+  .calc-hero__brand { display: block; color: var(--c-sand); font-weight: 700; font-size: 15px; margin-bottom: 10px; }
+  .calc-hero h1 { margin: 0 0 6px; font-family: 'Nordique Pro', 'Montserrat', sans-serif; font-size: clamp(1.55rem, 4vw, 1.9rem); line-height: 1.1; letter-spacing: -0.01em; color: #fff; }
+  .calc-hero p { margin: 0; color: rgba(255, 255, 255, .78); font-size: 14px; }
+  .calc-hero--done { background: var(--c-navy-deep); }
+
+  .calc-mode { display: grid; grid-template-columns: 1fr 1fr; background: var(--c-warm-gray); border-radius: 10px; padding: 4px; gap: 4px; }
+  .calc-mode button { border: 0; background: transparent; padding: 9px; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; color: var(--c-ink-muted); cursor: pointer; }
+  .calc-mode button.active { background: #fff; color: var(--c-navy); box-shadow: 0 1px 3px rgba(1, 13, 40, .12); }
+
+  .calc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .field { display: grid; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--c-navy); }
+  .field em { font-weight: 500; color: var(--c-ink-muted); font-style: normal; }
+  .field--wide { grid-column: 1 / -1; }
+  .field select, .field input[type="text"], .field input[type="tel"], .field input[type="email"] { width: 100%; font: inherit; font-size: 15px; font-weight: 500; color: var(--c-ink); border: 1px solid rgba(18, 41, 65, .22); border-radius: 9px; padding: 11px 12px; background: #fff; }
+  .field select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--c-navy) 50%), linear-gradient(135deg, var(--c-navy) 50%, transparent 50%); background-position: calc(100% - 18px) 55%, calc(100% - 13px) 55%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 32px; }
+  .field select:focus, .field input:focus { outline: 2px solid var(--c-sand); outline-offset: 1px; border-color: var(--c-sand); }
+  .field.invalid input { border-color: #c0392b; }
+  .field.invalid em, .err { color: #c0392b; font-weight: 600; font-size: 12px; font-style: normal; }
+  .field__row { display: flex; justify-content: space-between; align-items: baseline; }
+  .field__row strong { font-size: 17px; color: var(--c-navy); }
+  .field--amount .amount { position: relative; }
+  .field--amount .amount i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-style: normal; color: var(--c-ink-muted); font-weight: 600; }
+  .field--amount .amount input { padding-left: 28px; font-size: 17px; }
+  .field--slider.disabled { opacity: .45; }
+  .field--slider input[type="range"] { width: 100%; accent-color: var(--c-navy); margin: 4px 0; }
+  .field__scale { display: flex; justify-content: space-between; font-size: 11px; color: var(--c-ink-muted); font-weight: 500; }
+  .hint { font-weight: 500; color: var(--c-ink-soft); font-size: 13px; margin: 2px 0 0; line-height: 1.5; }
+  .hint--result strong { color: var(--c-navy); }
+  .link { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; font-weight: 700; color: var(--c-navy); text-decoration: underline; cursor: pointer; }
+
+  .calc-block { background: #fff6e2; border: 1px solid rgba(213, 181, 132, .6); border-radius: 12px; padding: 16px; display: grid; gap: 12px; justify-items: start; }
+  .calc-block p { margin: 0; color: var(--c-ink); font-size: 14px; line-height: 1.5; }
+
+  .calc-result { background: var(--c-navy); color: #fff; border-radius: 14px; padding: 22px 20px; text-align: center; display: grid; gap: 4px; }
+  .calc-result--empty { background: var(--c-navy-deep); }
+  .calc-result__label { margin: 0; font-size: 12.5px; color: rgba(255, 255, 255, .72); }
+  .calc-result__amount { font-family: 'Nordique Pro', 'Montserrat', sans-serif; font-size: clamp(2.2rem, 7vw, 2.8rem); line-height: 1.05; letter-spacing: -0.02em; color: #fff; }
+  .calc-result__amount--ghost { color: rgba(255, 255, 255, .35); }
+  .calc-result__sub { margin: 0; font-size: 12.5px; color: var(--c-sand); font-weight: 600; }
+  .calc-result__var { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, .14); display: grid; gap: 2px; }
+  .calc-result__var span { font-size: 12.5px; color: rgba(255, 255, 255, .72); }
+  .calc-result__var strong { font-size: 1.35rem; }
+  .calc-result__fx { margin: 8px 0 0; font-size: 11.5px; color: rgba(255, 255, 255, .6); }
+
+  .calc-tools { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: center; }
+  .calc-toggle { background: none; border: 0; font: inherit; font-size: 13px; font-weight: 700; color: var(--c-navy); cursor: pointer; padding: 4px 2px; }
+  .chev { display: inline-block; transition: transform .2s; } .chev.open { transform: rotate(180deg); }
+
+  .breakdown, .summary { background: var(--c-warm-gray); border-radius: 12px; padding: 16px; }
+  .breakdown h3, .summary h3 { margin: 0 0 8px; font-size: 13px; color: var(--c-navy); }
+  .breakdown h3 + dl + h3 { margin-top: 14px; }
+  .breakdown dl, .summary dl { margin: 0; display: grid; gap: 6px; }
+  .breakdown dl div, .summary dl div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .breakdown dt, .summary dt { color: var(--c-ink-soft); }
+  .breakdown dd, .summary dd { margin: 0; font-weight: 700; color: var(--c-navy); text-align: right; }
+  .breakdown dl .total { border-top: 1px solid rgba(18, 41, 65, .15); padding-top: 6px; margin-top: 2px; }
+  .breakdown__note { margin: 12px 0 0; font-size: 12.5px; color: var(--c-ink-soft); line-height: 1.5; }
+
+  .compare table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .compare th { text-align: left; font-size: 11.5px; color: var(--c-ink-muted); font-weight: 600; padding: 4px 6px; }
+  .compare td { padding: 8px 6px; border-top: 1px solid rgba(18, 41, 65, .1); color: var(--c-ink); }
+  .compare tr.current td { font-weight: 700; color: var(--c-navy); }
+
+  .calc-cta { display: block; width: 100%; text-align: center; border: 0; border-radius: 10px; padding: 15px 18px; background: var(--c-sand); color: var(--c-navy-deep); font: inherit; font-size: 15px; font-weight: 800; cursor: pointer; text-decoration: none; transition: filter .15s; }
+  .calc-cta:hover { filter: brightness(1.05); } .calc-cta:disabled { opacity: .6; cursor: wait; }
+  .calc-cta:focus-visible { outline: 3px solid var(--c-navy); outline-offset: 2px; }
+  .calc-alt { display: block; text-align: center; font-size: 13px; font-weight: 600; color: var(--c-navy); margin-top: -8px; }
+  .calc-back { justify-self: start; background: none; border: 0; padding: 0; font: inherit; font-size: 13px; font-weight: 700; color: var(--c-navy); cursor: pointer; }
+
+  .calc-legal { font-size: 11.5px; color: var(--c-ink-muted); line-height: 1.5; }
+  .calc-legal p { margin: 0 0 6px; }
+
+  .lead { display: grid; gap: 14px; }
+  .lead .hp { position: absolute; left: -9999px; }
+  .consent { display: flex; gap: 10px; align-items: flex-start; font-size: 12.5px; color: var(--c-ink-soft); line-height: 1.5; cursor: pointer; }
+  .consent input { margin-top: 3px; accent-color: var(--c-navy); width: 16px; height: 16px; flex: none; }
+  .consent.invalid span { color: #c0392b; }
+  .lead__note { margin: 0; text-align: center; font-size: 11.5px; color: var(--c-ink-muted); }
+
+  @media (max-width: 520px) { .calc-grid { grid-template-columns: 1fr; } .field--wide { grid-column: auto; } }
+  @media (prefers-reduced-motion: reduce) { .calc-progress__bar i, .chev, .calc-cta { transition: none; } }
 </style>
-
-
-
-
-
