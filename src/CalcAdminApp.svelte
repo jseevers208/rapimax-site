@@ -143,7 +143,8 @@
     fxBusy = true;
     const r = await api('POST', { action: 'calc_rate_fetch' });
     fxBusy = false;
-    showToast(r?.success ? (r.result.unchanged ? 'BCCR sin cambios' : `BCCR: ₡${r.result.rate}`) : `BCCR: ${r?.result?.reason || 'error'}`);
+    const src = r?.result?.provider === 'hacienda' ? 'Hacienda (referencia BCCR)' : 'BCCR';
+    showToast(r?.success ? (r.result.unchanged ? `${src}: sin cambios (₡${r.result.rate} del ${r.result.date})` : `${src}: ₡${r.result.rate} del ${r.result.date}`) : `No se pudo consultar: ${r?.result?.reason || 'error'}`);
     await load();
   }
 
@@ -355,7 +356,7 @@
 
         <!-- ================= FX ================= -->
         {:else if section === 'fx'}
-          <div class="intro"><h2>Tipo de cambio (USD → CRC, venta)</h2><p>Se usa en las cotizaciones en colones. El cron lo pide al BCCR todos los días a las 6:00 a.m.; si falla, se mantiene el último valor. También podés fijarlo a mano.</p></div>
+          <div class="intro"><h2>Tipo de cambio (USD → CRC, venta)</h2><p>Se usa en las cotizaciones en colones. Todos los días a las 6:00 a.m. se consulta el tipo de cambio de referencia de venta del BCCR (directo al BCCR si hay credenciales; si no, por el API público del Ministerio de Hacienda, que publica el mismo dato). Si ninguna fuente responde, se mantiene el último valor. También podés fijarlo a mano.</p></div>
           <div class="two">
             <section class="card">
               <h3>Vigente</h3>
@@ -365,8 +366,16 @@
               {:else}
                 <p class="warn">Sin tipo de cambio. Las cotizaciones en colones muestran los seguros como "Pendiente".</p>
               {/if}
-              <p class="muted small">BCCR {overview.bccrConfigured ? 'configurado (BCCR_EMAIL y BCCR_TOKEN presentes)' : 'sin credenciales: agregá BCCR_EMAIL y BCCR_TOKEN como secrets del Worker'}.</p>
-              <button class="btn-ghost" on:click={fetchBccr} disabled={fxBusy || !canEdit}>Consultar BCCR ahora</button>
+              <p class="muted small">
+                {#if overview.fxProviders?.active === 'bccr'}
+                  Fuente automática: BCCR directo (credenciales presentes). Respaldo: Hacienda.
+                {:else if overview.bccrConfigured === false && overview.fxProviders?.haciendaEnabled}
+                  Fuente automática: API público del Ministerio de Hacienda (publica la referencia de venta del BCCR). Cuando RapiMax tenga su token del BCCR, se agregan BCCR_EMAIL y BCCR_TOKEN al Worker y pasa a consultarse directo al BCCR.
+                {:else}
+                  Fuente automática: {overview.fxProviders?.active || 'sin definir'}.
+                {/if}
+              </p>
+              <button class="btn-ghost" on:click={fetchBccr} disabled={fxBusy || !canEdit}>Consultar tipo de cambio ahora</button>
               <h3 style="margin-top:20px">Fijar manualmente</h3>
               <div class="fields">
                 <label><span>Tipo de cambio</span><input type="number" step="0.01" bind:value={fxRate} placeholder="512.35" /></label>

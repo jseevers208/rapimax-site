@@ -12,7 +12,7 @@ import {
   ensureCalcSchema, getActiveConfig, listConfigVersions, getConfigVersion, saveConfigVersion, activateConfigVersion,
   getFlags, setFlag, getLatestRate, saveRate, listRates
 } from './_calc_store.js';
-import { updateExchangeRate } from './_bccr.js';
+import { updateExchangeRate, describeFxProviders } from './_bccr.js';
 import { quote, validateConfig } from '../../src/lib/calculator/engine.js';
 
 const canEdit = (user) => user && ['super_admin', 'admin'].includes(user.role);
@@ -34,6 +34,7 @@ export async function calcAdminGet(context, action, authUser) {
       versions, flags,
       exchangeRate: rate, rates,
       bccrConfigured: Boolean(env.BCCR_EMAIL && env.BCCR_TOKEN),
+      fxProviders: describeFxProviders(env),
       stats: { leads: leadStats, quotes: quoteStats, byBrand: byBrand?.results || [], byCurrency: byCurrency?.results || [] }
     });
   }
