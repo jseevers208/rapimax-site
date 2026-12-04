@@ -14,7 +14,7 @@
     <article class="legal-content">
       <section>
         <h2>1. Responsable del tratamiento</h2>
-        <p><strong>Rapi Moto Credit S.A.</strong>, cédula jurídica 3-101-748267, con domicilio en Avenida Escazú, Torre Lexus, San José, Costa Rica, es la entidad responsable del tratamiento de los datos personales recopilados a través de la plataforma rapimax-dev.com.</p>
+        <p><strong>Rapi Moto Credit S.A.</strong>, cédula jurídica 3-101-748267, con domicilio en Avenida Escazú, Torre Lexus, San José, Costa Rica, es la entidad responsable del tratamiento de los datos personales recopilados a través de la plataforma rapimaxcr.com.</p>
         <p>Esta Política de Privacidad cumple con lo establecido en la Ley N° 8968 de Protección de la Persona frente al Tratamiento de sus Datos Personales y su Reglamento (Decreto Ejecutivo N° 37554-JP), así como con las disposiciones de la Agencia de Protección de Datos de los Habitantes (PRODHAB).</p>
       </section>
 
@@ -85,7 +85,7 @@
       <section>
         <h2>13. Contacto y reclamaciones</h2>
         <p>Para ejercer sus derechos, realizar consultas o presentar reclamaciones sobre el tratamiento de sus datos personales, el usuario puede contactarnos a:</p>
-        <p><strong>Rapi Moto Credit S.A.</strong><br>Avenida Escazú, Torre Lexus, San José, Costa Rica<br>Teléfono: +506 7199-6622<br>WhatsApp: +506 7199-6622<br>Correo: info@rapimax-dev.com</p>
+        <p><strong>Rapi Moto Credit S.A.</strong><br>Avenida Escazú, Torre Lexus, San José, Costa Rica<br>Teléfono: +506 7199-6622<br>WhatsApp: +506 7199-6622<br>Correo: info@rapimaxcr.com</p>
         <p>Asimismo, el usuario tiene derecho a presentar una reclamación ante la Agencia de Protección de Datos de los Habitantes (PRODHAB) en caso de considerar que sus derechos han sido vulnerados.</p>
       </section>
 
