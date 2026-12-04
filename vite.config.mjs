@@ -9,6 +9,7 @@ const requirementsEntry = fileURLToPath(new URL('./requisitos/index.html', impor
 const servicesEntry = fileURLToPath(new URL('./servicios/index.html', import.meta.url));
 const contactEntry = fileURLToPath(new URL('./contactanos/index.html', import.meta.url));
 const adminEntry = fileURLToPath(new URL('./admin/index.html', import.meta.url));
+const adminCalcEntry = fileURLToPath(new URL('./admin/calculadora/index.html', import.meta.url));
 const portalEntry = fileURLToPath(new URL('./mi-solicitud/index.html', import.meta.url));
 const ingresarEntry = fileURLToPath(new URL('./ingresar/index.html', import.meta.url));
 const termsEntry = fileURLToPath(new URL('./terminos-y-condiciones/index.html', import.meta.url));
@@ -28,6 +29,7 @@ export default defineConfig({
         servicios: servicesEntry,
         contactanos: contactEntry,
         admin: adminEntry,
+        'admin-calculadora': adminCalcEntry,
         'mi-solicitud': portalEntry,
         ingresar: ingresarEntry,
         'terminos-y-condiciones': termsEntry,

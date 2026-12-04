@@ -1,14 +1,21 @@
 import 'lenis/dist/lenis.css';
 import './app.css';
-import { features } from './lib/utils/features.js';
+import { features, loadFeatures } from './lib/utils/features.js';
 
-// Outside demo mode these routes redirect to /contactanos (current production behavior).
-const redirectToContact = () => { window.location.href = '/contactanos'; return import('./ContactApp.svelte'); };
+// Runtime feature flags come from D1 (/api/features, managed in /admin).
+// They are resolved before routing so a hidden page redirects and a visible one renders, with no flicker.
+await loadFeatures();
+
+// Hidden pages redirect to /contactanos (the historical production behavior).
+const redirectTo = (path) => () => { window.location.replace(path); return import('./ContactApp.svelte'); };
+const redirectToContact = redirectTo('/contactanos');
+// With the long form hidden, "Solicitar financiamiento" lands on the calculator (it has the preapproval step).
+const redirectSolicitud = features.calculatorPage ? redirectTo('/calculadora/') : redirectToContact;
 
 const routes = {
   '/': () => import('./App.svelte'),
   '/calculadora': features.calculatorPage ? () => import('./CalculatorApp.svelte') : redirectToContact,
-  '/solicitud': features.solicitudPage ? () => import('./FinancingApp.svelte') : redirectToContact,
+  '/solicitud': features.solicitudPage ? () => import('./FinancingApp.svelte') : redirectSolicitud,
   '/contactanos': () => import('./ContactApp.svelte'),
   '/requisitos': () => import('./RequirementsApp.svelte'),
   '/servicios': () => import('./ServicesApp.svelte'),

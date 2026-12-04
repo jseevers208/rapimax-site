@@ -14,7 +14,7 @@
     <article class="legal-content">
       <section>
         <h2>1. Identificación de las partes</h2>
-        <p>El presente documento establece los Términos y Condiciones de uso del sitio web rapimax-dev.com (en adelante, "la Plataforma") operado por <strong>Rapi Moto Credit S.A.</strong>, cédula jurídica 3-101-748267, con domicilio en Avenida Escazú, Torre Lexus, San José, Costa Rica (en adelante, "RapiMax").</p>
+        <p>El presente documento establece los Términos y Condiciones de uso del sitio web rapimaxcr.com (en adelante, "la Plataforma") operado por <strong>Rapi Moto Credit S.A.</strong>, cédula jurídica 3-101-748267, con domicilio en Avenida Escazú, Torre Lexus, San José, Costa Rica (en adelante, "RapiMax").</p>
         <p>Al acceder y utilizar la Plataforma, el usuario (en adelante, "el Usuario") acepta íntegramente estos Términos y Condiciones. Si no está de acuerdo con alguno de los términos aquí contenidos, debe abstenerse de utilizar la Plataforma.</p>
       </section>
 
@@ -58,7 +58,7 @@
 
       <section>
         <h2>9. Protección de datos personales</h2>
-        <p>El tratamiento de datos personales se rige por nuestra Política de Privacidad, disponible en <a href="/politica-de-privacidad">rapimax-dev.com/politica-de-privacidad</a>, y por la Ley N° 8968 de Protección de la Persona frente al Tratamiento de sus Datos Personales y su Reglamento.</p>
+        <p>El tratamiento de datos personales se rige por nuestra Política de Privacidad, disponible en <a href="/politica-de-privacidad">rapimaxcr.com/politica-de-privacidad</a>, y por la Ley N° 8968 de Protección de la Persona frente al Tratamiento de sus Datos Personales y su Reglamento.</p>
       </section>
 
       <section>
@@ -74,7 +74,7 @@
       <section>
         <h2>12. Contacto</h2>
         <p>Para consultas relacionadas con estos Términos y Condiciones, el Usuario puede contactarnos a través de los siguientes medios:</p>
-        <p><strong>Rapi Moto Credit S.A.</strong><br>Avenida Escazú, Torre Lexus, San José, Costa Rica<br>Teléfono: +506 7199-6622<br>WhatsApp: +506 7199-6622<br>Correo: info@rapimax-dev.com</p>
+        <p><strong>Rapi Moto Credit S.A.</strong><br>Avenida Escazú, Torre Lexus, San José, Costa Rica<br>Teléfono: +506 7199-6622<br>WhatsApp: +506 7199-6622<br>Correo: info@rapimaxcr.com</p>
       </section>
 
       <div class="legal-content__entity">

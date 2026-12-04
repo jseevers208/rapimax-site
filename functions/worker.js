@@ -17,7 +17,10 @@ import * as filesHandler from './api/files.js';
 import * as rapiIdHandler from './api/rapi-id.js';
 import * as agentHandler from './api/agent.js';
 import * as loansHandler from './api/loans.js';
+import * as calcHandler from './api/calc.js';
+import * as calcAdminHandler from './api/calc-admin.js';
 import { sendDailyDigest, sendWeeklyDigest } from './api/_scheduled.js';
+import { updateExchangeRate } from './api/_bccr.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -58,6 +61,10 @@ export default {
         return await adminHandler.onRequest(context);
       }
 
+      if (path === '/api/admin/calc') {
+        return await calcAdminHandler.onRequest(context);
+      }
+
       if (path === '/api/content' && method === 'GET') {
         return await contentHandler.onRequestGet(context);
       }
@@ -94,6 +101,11 @@ export default {
         return await loansHandler.onRequest(context);
       }
 
+      // Calculator v3 and runtime feature flags
+      if (path === '/api/features' || path.startsWith('/api/calc/')) {
+        return await calcHandler.onRequest(context);
+      }
+
       // Unknown API route
       if (path.startsWith('/api/')) {
         return errorResponse('Ruta no encontrada.', 404);
@@ -118,7 +130,8 @@ export default {
     const trigger = event.cron;
     try {
       if (trigger === '0 12 * * *') {
-        // Daily digest at 12:00 UTC = 6:00 AM CST
+        // Daily at 12:00 UTC = 6:00 AM Costa Rica: BCCR exchange rate first, then the digest.
+        try { await updateExchangeRate(env); } catch (e) { console.error('BCCR update error:', e); }
         await sendDailyDigest(env);
       } else if (trigger === '0 13 * * 1') {
         // Weekly digest Monday at 13:00 UTC = 7:00 AM CST
