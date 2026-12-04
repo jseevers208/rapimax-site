@@ -7,12 +7,15 @@ import { features, loadFeatures } from './lib/utils/features.js';
 await loadFeatures();
 
 // Hidden pages redirect to /contactanos (the historical production behavior).
-const redirectToContact = () => { window.location.replace('/contactanos'); return import('./ContactApp.svelte'); };
+const redirectTo = (path) => () => { window.location.replace(path); return import('./ContactApp.svelte'); };
+const redirectToContact = redirectTo('/contactanos');
+// With the long form hidden, "Solicitar financiamiento" lands on the calculator (it has the preapproval step).
+const redirectSolicitud = features.calculatorPage ? redirectTo('/calculadora/') : redirectToContact;
 
 const routes = {
   '/': () => import('./App.svelte'),
   '/calculadora': features.calculatorPage ? () => import('./CalculatorApp.svelte') : redirectToContact,
-  '/solicitud': features.solicitudPage ? () => import('./FinancingApp.svelte') : redirectToContact,
+  '/solicitud': features.solicitudPage ? () => import('./FinancingApp.svelte') : redirectSolicitud,
   '/contactanos': () => import('./ContactApp.svelte'),
   '/requisitos': () => import('./RequirementsApp.svelte'),
   '/servicios': () => import('./ServicesApp.svelte'),
